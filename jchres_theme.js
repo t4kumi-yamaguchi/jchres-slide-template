@@ -758,6 +758,45 @@ async function writeDeck(pres, fileName) {
         (sp) => (/<a:t>[^<]+<\/a:t>/.test(sp) ? sp : ""));
     zip.file(n, xml);
   }
+  // グラフとテーマの和文フォントをそろえる。
+  // PptxGenJS はグラフの文字に英数字用（latin）のフォントしか書かず、テーマの和文フォントも空か游ゴシックのため、
+  // そのままではグラフの軸ラベルや凡例の日本語が游ゴシックで表示される。
+  // ea・cs を書くだけでは PowerPoint が游ゴシックのまま描くことがあるため、言語（ja-JP）とグラフ全体の既定の文字設定も入れる
+  const font = fontOf(pres) || FONT_DEFAULT;
+  const tf = `typeface="${font}"`;
+  const fontTags = `<a:latin ${tf} pitchFamily="34" charset="0"/><a:ea ${tf} pitchFamily="34" charset="-128"/><a:cs ${tf} pitchFamily="34" charset="0"/>`;
+  const charts = Object.keys(zip.files).filter((n) => /^ppt\/charts\/chart\d+\.xml$/.test(n));
+  for (const n of charts) {
+    let xml = await zip.file(n).async("string");
+    xml = xml
+      .replace(/<a:(?:ea|cs)\s+typeface="[^"]*"[^>]*\/>/g, "")
+      .replace(/<a:latin\s+typeface="[^"]*"[^>]*\/>/g, fontTags)
+      .replace(/<a:defRPr(?![^>]*\blang=)/g, `<a:defRPr lang="${LANG}" altLang="en-US"`);
+    if (!/<c:lang\s/.test(xml)) {
+      xml = /<c:date1904[^>]*\/>/.test(xml)
+        ? xml.replace(/(<c:date1904[^>]*\/>)/, `$1<c:lang val="${LANG}"/>`)
+        : xml.replace("<c:chart>", `<c:lang val="${LANG}"/><c:chart>`);
+    }
+    const tail = xml.split("</c:chart>").pop();
+    if (!/<c:txPr>/.test(tail)) {
+      const txPr = `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr lang="${LANG}" altLang="en-US">${fontTags}</a:defRPr></a:pPr><a:endParaRPr lang="${LANG}"/></a:p></c:txPr>`;
+      xml = /<c:externalData/.test(xml)
+        ? xml.replace("<c:externalData", `${txPr}<c:externalData`)
+        : xml.replace("</c:chartSpace>", `${txPr}</c:chartSpace>`);
+    }
+    zip.file(n, xml);
+  }
+  const themes = Object.keys(zip.files).filter((n) => /^ppt\/theme\/theme\d+\.xml$/.test(n));
+  for (const n of themes) {
+    let xml = await zip.file(n).async("string");
+    xml = xml
+      .replace(/<a:ea typeface="[^"]*"\/>/g, `<a:ea ${tf}/>`)
+      .replace(/<a:font script="Jpan" typeface="[^"]*"\/>/g, `<a:font script="Jpan" ${tf}/>`);
+    zip.file(n, xml);
+  }
+  // フォルダの項目は書かない（Dropbox 上で壊れたファイルと扱われることがあるため）
+  // zip.remove はフォルダの中身ごと消すため使わず、フォルダの項目だけを外す
+  Object.keys(zip.files).filter((n) => zip.files[n].dir).forEach((n) => { delete zip.files[n]; });
   const out = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
   fs.writeFileSync(fileName, out);
   return fileName;
